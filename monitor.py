@@ -150,6 +150,32 @@ def in_active_hours(product: dict, now: datetime | None = None) -> bool:
     return minute >= start or minute <= end  # 日付をまたぐ（例: 22-2）
 
 
+# quiet_hours: "1-7:30" のように書くと、日本時間のその時間帯は確認しない
+# （1:00〜7:29 は確認しない。終わりの 7:30 からは確認する）。
+# products.yml の先頭の default_quiet_hours が、指定のない商品すべてに使われる。
+# 商品ごとに quiet_hours: なし（または none / false）と書くと、休まず一日中確認する。
+# active_hours を書いた商品は、その時間帯の指定を優先する（default_quiet_hours は使わない）。
+QUIET_OFF = {"なし", "none", "off", "false", "0"}
+
+
+def parse_quiet_hours(value) -> tuple[int, int] | None:
+    if value is None or value is False or str(value).strip().lower() in QUIET_OFF | {""}:
+        return None
+    return parse_active_hours(value)
+
+
+def in_quiet_hours(product: dict, now: datetime | None = None) -> bool:
+    window = parse_quiet_hours(product.get("quiet_hours"))
+    if window is None:
+        return False
+    now = now or datetime.now(JST)
+    minute = now.hour * 60 + now.minute
+    start, end = window
+    if start <= end:
+        return start <= minute < end
+    return minute >= start or minute < end  # 日付をまたぐ（例: 23-6）
+
+
 def check_interval(product: dict) -> int:
     if product.get("interval_minutes"):
         return max(int(product["interval_minutes"]), DEFAULT_INTERVAL_MINUTES)
@@ -174,7 +200,8 @@ CAPTCHA_MARKERS = [
 # --------------------------------------------------------------------------
 
 # type ごとに使えるプロパティ。これ以外を書くと警告を出す（書き間違いに気づけるように）。
-COMMON_KEYS = {"name", "type", "enabled", "interval_minutes", "runner", "active_hours"}
+COMMON_KEYS = {"name", "type", "enabled", "interval_minutes", "runner", "active_hours",
+               "quiet_hours"}
 ALLOWED_KEYS = {
     "page": COMMON_KEYS | {
         "url", "site", "open_url", "message",
@@ -228,6 +255,18 @@ def load_products(include_disabled: bool = False) -> list[dict]:
         if isinstance(p, dict) and not p.get("runner"):
             p["runner"] = default_runner
 
+    # default_quiet_hours: 確認しない時間帯の既定値（quiet_hours も active_hours もない商品に使う）
+    default_quiet = data.get("default_quiet_hours")
+    try:
+        parse_quiet_hours(default_quiet)
+    except ValueError as e:
+        print(f"⚠ default_quiet_hours: {e}（確認しない時間帯の既定値は使いません）")
+        default_quiet = None
+    for p in products:
+        if (isinstance(p, dict) and default_quiet is not None
+                and "quiet_hours" not in p and not p.get("active_hours")):
+            p["quiet_hours"] = default_quiet
+
     names = set()
     for p in products:
         if not p.get("name"):
@@ -253,6 +292,11 @@ def load_products(include_disabled: bool = False) -> list[dict]:
         except ValueError as e:
             print(f"⚠ {p['name']}: {e}（時間帯の指定は無視します）")
             p.pop("active_hours", None)
+        try:
+            parse_quiet_hours(p.get("quiet_hours"))
+        except ValueError as e:
+            print(f"⚠ {p['name']}: quiet_hours: {e}（確認しない時間帯の指定は無視します）")
+            p.pop("quiet_hours", None)
         if runner_of(p) not in RUNNERS:
             print(f"⚠ {p['name']}: runner は {' / '.join(RUNNERS)} のどれかにしてください"
                   f"（{p.get('runner')!r} はどこでも確認されません）")
@@ -800,6 +844,9 @@ def main() -> int:
         # active_hours の時間帯の外は確認しない（dry-run では時間帯に関係なく試す）
         if not args.dry_run and not in_active_hours(product):
             print(f"  スキップ（確認する時間帯 {product['active_hours']} の外）")
+            continue
+        if not args.dry_run and in_quiet_hours(product):
+            print(f"  スキップ（確認しない時間帯 {product['quiet_hours']}）")
             continue
 
         # ワークフローは 5 分ごとに動くので、間隔の長い商品は前回から時間が経つまで飛ばす
