@@ -72,6 +72,11 @@ cmd_setup() {
   say "● Python: $(python3 --version 2>&1)"
 
   say "● 専用の Python 環境を作成しています（1〜2 分かかります）"
+  # 壊れた環境が残っている（Mac のリセット・Python の入れ直し等）と作り直せないので、消してから作る
+  if [ -e "$VENV" ] && ! "$PY" -c 'import sys' >/dev/null 2>&1; then
+    say "  壊れた Python 環境が残っていたため、作り直します"
+    rm -rf "$VENV"
+  fi
   [ -x "$PY" ] || python3 -m venv "$VENV" || die "Python 環境を作成できませんでした"
   "$PY" -m pip install -q --upgrade pip >/dev/null 2>&1
   "$PY" -m pip install -q -r "$REPO_DIR/requirements.txt" || die "必要な部品をインストールできませんでした"
