@@ -1,4 +1,4 @@
-import { parseRange, describeTime, DEFAULT_QUIET_HOURS, MIN_INTERVAL_MINUTES } from "./schedule.js";
+import { parseRange, describeTime, DEFAULT_QUIET_HOURS, MIN_INTERVAL_MINUTES, DEFAULT_INTERVAL_MINUTES, intervalOf, loadSecondsPerMinute } from "./schedule.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -86,7 +86,12 @@ async function renderList() {
   // 入力中の欄があれば、書き換えで入力が消えないよう描き直さない
   if (list.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
 
-  list.innerHTML = watches.map((w) => {
+  const load = loadSecondsPerMinute(watches);
+  const warn = load > 50
+    ? `<div class="card err">⚠ 見張りが多いため、1 分の間に確認しきれません（目安 ${Math.round(load)} 秒／分）。` +
+      "間隔の短い見張りを 5 分に戻すか、件数を減らしてください。確認が遅れるだけで止まりはしません。</div>"
+    : "";
+  list.innerHTML = warn + watches.map((w) => {
     const last = w.last || {};
     const value = !("value" in last) ? "（未確認）" : last.value === null ? "（その場所が見つかりません）" : last.value || "（空欄）";
     let timeWarn = "";
@@ -110,7 +115,7 @@ async function renderList() {
       </div>
       <div class="row">
         <span>間隔</span>
-        <input type="number" data-k="intervalMinutes" min="${MIN_INTERVAL_MINUTES}" value="${esc(w.intervalMinutes)}" style="width:70px"> 分おき
+        <input type="number" data-k="intervalMinutes" min="${MIN_INTERVAL_MINUTES}" value="${esc(intervalOf(w))}" style="width:70px"> 分おき <span class="hint">（最短 1・ふつうは 5）</span>
         <span>時間帯</span>
         <select data-k="timeMode">
           <option value="default" ${(w.timeMode || "default") === "default" ? "selected" : ""}>共通の設定（${(settings.quietHours ?? DEFAULT_QUIET_HOURS) ? esc(settings.quietHours ?? DEFAULT_QUIET_HOURS) + " は休む" : "一日中"}）</option>
@@ -144,7 +149,7 @@ $("list").addEventListener("change", async (e) => {
   const k = e.target.dataset.k;
   if (!card || !k) return;
   let v = e.target.type === "checkbox" ? e.target.checked : e.target.value;
-  if (k === "intervalMinutes") v = Math.max(Number(v) || MIN_INTERVAL_MINUTES, MIN_INTERVAL_MINUTES);
+  if (k === "intervalMinutes") v = Math.max(Math.round(Number(v)) || DEFAULT_INTERVAL_MINUTES, MIN_INTERVAL_MINUTES);
   if (k === "activeHours" || k === "quietHours") {
     try { parseRange(v); } catch (err) { flash(err.message); return; }
   }

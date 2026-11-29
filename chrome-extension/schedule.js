@@ -3,7 +3,23 @@
 //   "1-7:30"   … 1:00〜7:30
 //   "22-2"     … 日付をまたいでもよい
 
-export const MIN_INTERVAL_MINUTES = 5;
+// 確認間隔：既定 5 分。急ぎの見張りだけ最短 1 分にできる（利用者の判断・2026-11-29）。
+// Mac の monitor.py は最短 5 分のまま。
+export const MIN_INTERVAL_MINUTES = 1;
+export const DEFAULT_INTERVAL_MINUTES = 5;
+// 1 件を読むのに 20 秒ほどかかるため、1 分の間に確認しきれる目安
+export const SECONDS_PER_CHECK = 20;
+
+export function intervalOf(watch) {
+  const n = Number(watch.intervalMinutes);
+  return Math.max(Number.isFinite(n) && n > 0 ? n : DEFAULT_INTERVAL_MINUTES, MIN_INTERVAL_MINUTES);
+}
+
+// 有効な見張りの確認に、1 分あたり何秒かかるかの目安
+export function loadSecondsPerMinute(watches) {
+  return watches.filter((w) => w.enabled !== false)
+    .reduce((sum, w) => sum + SECONDS_PER_CHECK / intervalOf(w), 0);
+}
 export const DEFAULT_QUIET_HOURS = "1-7:30";
 
 export function parseRange(value) {

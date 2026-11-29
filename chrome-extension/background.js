@@ -4,9 +4,9 @@
 // ページを開き直し、指定した場所の文字を読んで前回と比べる。変わっていたら ntfy に送る。
 //
 // ボット対策の回避はしない：普段の Chrome でページを開くだけで、名乗り（User-Agent）は変えない。
-// 確認間隔は最短 5 分。403 などで読めないときは何度も開き直さず、通常の間隔で様子を見る。
+// 確認間隔は既定 5 分・最短 1 分。403 などで読めないときは何度も開き直さず、通常の間隔で様子を見る。
 
-import { allowedNow, MIN_INTERVAL_MINUTES, DEFAULT_QUIET_HOURS } from "./schedule.js";
+import { allowedNow, intervalOf, DEFAULT_INTERVAL_MINUTES, DEFAULT_QUIET_HOURS } from "./schedule.js";
 
 const ALARM = "notice-tick";
 const LOCK_KEY = "runningSince";
@@ -73,7 +73,7 @@ async function runDue({ force, onlyId } = {}) {
       if (onlyId) return w.id === onlyId;
       if (w.enabled === false) return false;
       if (force) return true;
-      const interval = Math.max(Number(w.intervalMinutes) || MIN_INTERVAL_MINUTES, MIN_INTERVAL_MINUTES);
+      const interval = intervalOf(w);
       const last = w.last?.checkedAt || 0;
       if (now - last < interval * 60 * 1000 - 30 * 1000) return false;
       return allowedNow(w, settings);
@@ -290,7 +290,7 @@ async function handle(msg, sender) {
         selector: msg.selector,
         condition: "change",
         keyword: "",
-        intervalMinutes: MIN_INTERVAL_MINUTES,
+        intervalMinutes: DEFAULT_INTERVAL_MINUTES,
         timeMode: "default",
         activeHours: "",
         quietHours: "",
