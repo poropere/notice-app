@@ -1,7 +1,7 @@
 // notice-app ページ見張り：裏で動く本体
 //
-// 1 分ごとに起きて、確認の時刻になった見張りだけ、最小化した専用ウィンドウで
-// ページを開き直し、指定した場所の文字を読んで前回と比べる。変わっていたら ntfy に送る。
+// 1 分ごとに起きて、確認の時刻になった見張りだけ、今のウィンドウの裏のタブ（または最小化した
+// 専用ウィンドウ）でページを開き直し、指定した場所の文字を読んで前回と比べる。変わっていたら ntfy に送る。
 //
 // ボット対策の回避はしない：普段の Chrome でページを開くだけで、名乗り（User-Agent）は変えない。
 // 確認間隔は既定 5 分・最短 1 分。403 などで読めないときは何度も開き直さず、通常の間隔で様子を見る。
@@ -13,7 +13,7 @@ const LOCK_KEY = "runningSince";
 const LOCK_TIMEOUT_MS = 10 * 60 * 1000;
 const PAGE_LOAD_TIMEOUT_MS = 45 * 1000;
 const RENDER_WAIT_MS = 3000;          // 読み込み完了後、JavaScript の表示を待つ時間
-const FIND_TIMEOUT_MS = 15 * 1000;    // 指定した場所が出てくるまで待つ時間
+const FIND_TIMEOUT_MS = 30 * 1000;    // 指定した場所が出てくるまで待つ時間（サイトの確認ページが済むのも待つ）
 const ERROR_NOTIFY_AFTER = 3;         // 何回続けて読めなかったら知らせるか
 const MISSING_CONFIRM = 2;            // 「場所が消えた」と判断するまでの回数（読み込みの遅れと区別する）
 const MAX_TEXT = 300;
@@ -36,7 +36,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 // ------------------------------------------------------------------ 保存データ
 export async function getSettings() {
   const { settings } = await chrome.storage.local.get("settings");
-  return { server: "https://ntfy.sh", topic: "", quietHours: DEFAULT_QUIET_HOURS, ...(settings || {}) };
+  return { server: "https://ntfy.sh", topic: "", quietHours: DEFAULT_QUIET_HOURS, openIn: "tab", ...(settings || {}) };
 }
 
 async function getWatches() {
@@ -91,7 +91,7 @@ async function runDue({ force, onlyId } = {}) {
 async function checkWatch(id, settings) {
   const watch = (await getWatches()).find((w) => w.id === id);
   if (!watch) return;
-  const result = await readPage(watch.url, watch.selector);
+  const result = await readPage(watch.url, watch.selector, settings.openIn || "tab");
   const label = watch.label || watch.url;
   const toSend = [];
 
@@ -182,7 +182,10 @@ function show(v) {
 }
 
 // ------------------------------------------------------------------ ページを開いて読む
-async function workWindowId() {
+// 開く場所（設定の openIn）：
+//   "tab"       … 今使っているウィンドウの裏のタブで開いて、読んだら閉じる（既定・Distill と同じ）
+//   "minimized" … 最小化した専用ウィンドウで開く（画面のタブが増減しないが、サイトによっては読めない）
+async function minimizedWindowId() {
   const { workWindow } = await chrome.storage.session.get("workWindow");
   if (workWindow) {
     try {
@@ -195,17 +198,37 @@ async function workWindowId() {
     await chrome.storage.session.set({ workWindow: win.id });
     return win.id;
   } catch {
-    return undefined; // 作れなければ今のウィンドウの裏のタブで開く
+    return undefined;
   }
+}
+
+async function targetWindowId(openIn) {
+  if (openIn === "minimized") return minimizedWindowId();
+  try {
+    const win = await chrome.windows.getLastFocused({ windowTypes: ["normal"] });
+    if (win && win.id !== undefined && win.state !== "minimized") return win.id;
+  } catch { /* ふつうのウィンドウが 1 つもない */ }
+  const normal = (await chrome.windows.getAll({ windowTypes: ["normal"] })).find((w) => w.state !== "minimized");
+  if (normal) return normal.id;
+  return minimizedWindowId(); // ウィンドウが全部閉じているときだけ専用ウィンドウを使う
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function readPage(url, selector) {
+async function readOnce(tabId, selector) {
+  try {
+    const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: readElement, args: [selector, MAX_TEXT] });
+    return res?.result || null;
+  } catch {
+    return null; // ページが自分で開き直している途中など。少し待ってもう一度
+  }
+}
+
+export async function readPage(url, selector, openIn = "tab") {
   let tabId;
   try {
-    const windowId = await workWindowId();
-    const tab = await chrome.tabs.create({ url, active: false, ...(windowId ? { windowId } : {}) });
+    const windowId = await targetWindowId(openIn);
+    const tab = await chrome.tabs.create({ url, active: false, ...(windowId !== undefined ? { windowId } : {}) });
     tabId = tab.id;
 
     // 読み込み完了を待つ（1 秒ごとに様子を見る）
@@ -218,16 +241,22 @@ export async function readPage(url, selector) {
     }
     await sleep(RENDER_WAIT_MS);
 
-    // 指定した場所が出てくるまで待つ
-    let info;
+    // 指定した場所が出てくるまで待つ。
+    // サイトによっては最初に「確認用のページ」を 403 付きで返し、ブラウザの確認が済むと自分で
+    // 本物のページを開き直す。そのため 403 が見えてもすぐにはあきらめず、時間いっぱい待つ。
+    let info = null;
     const findStart = Date.now();
     for (;;) {
-      const [res] = await chrome.scripting.executeScript({ target: { tabId }, func: readElement, args: [selector, MAX_TEXT] });
-      info = res?.result;
-      if (!info) return { ok: false, error: "ページを読めませんでした" };
-      if (info.status >= 400) return { ok: false, error: `HTTP ${info.status}（サイトに拒否されました）` };
-      if (info.found || Date.now() - findStart > FIND_TIMEOUT_MS) break;
+      const t = await chrome.tabs.get(tabId);
+      const r = t.status === "complete" ? await readOnce(tabId, selector) : null;
+      if (r) info = r;
+      if (info && info.found && info.status < 400) break;
+      if (Date.now() - findStart > FIND_TIMEOUT_MS) break;
       await sleep(1500);
+    }
+    if (!info) return { ok: false, error: "ページを読めませんでした" };
+    if (info.status >= 400) {
+      return { ok: false, error: `HTTP ${info.status}（${Math.round(FIND_TIMEOUT_MS / 1000)} 秒待ってもページが開けませんでした）` };
     }
     if (!info.found && info.bodyLength < 200) {
       return { ok: false, error: "ページがほとんど空でした" };

@@ -31,6 +31,7 @@ async function loadSettings() {
   $("server").value = settings.server || "https://ntfy.sh";
   $("topic").value = settings.topic || "";
   $("quietHours").value = settings.quietHours ?? DEFAULT_QUIET_HOURS;
+  $("openIn").value = settings.openIn || "tab";
 }
 
 $("save").addEventListener("click", async () => {
@@ -43,7 +44,7 @@ $("save").addEventListener("click", async () => {
   }
   const { settings = {} } = await chrome.storage.local.get("settings");
   await chrome.storage.local.set({
-    settings: { ...settings, server: $("server").value.trim() || "https://ntfy.sh", topic: $("topic").value.trim(), quietHours },
+    settings: { ...settings, server: $("server").value.trim() || "https://ntfy.sh", topic: $("topic").value.trim(), quietHours, openIn: $("openIn").value },
   });
   flash("保存しました");
 });
