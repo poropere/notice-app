@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>ページ見張り：設定と一覧</title>
+<style>
+  :root { --line: #dee2e6; --muted: #6c757d; --accent: #e8590c; }
+  body { font: 14px/1.6 -apple-system, BlinkMacSystemFont, sans-serif; margin: 0 auto; padding: 16px; max-width: 980px; color: #212529; }
+  h1 { font-size: 20px; } h2 { font-size: 16px; margin-top: 28px; border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+  label { display: block; margin: 8px 0 2px; font-weight: 600; }
+  .hint { color: var(--muted); font-size: 12px; font-weight: normal; }
+  input[type=text], input[type=number], select { font-size: 14px; padding: 4px 6px; border: 1px solid #ced4da; border-radius: 4px; }
+  input.wide { width: 100%; box-sizing: border-box; }
+  button { font-size: 13px; padding: 5px 10px; border-radius: 5px; border: 1px solid #ced4da; background: #f8f9fa; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.danger { color: #c92a2a; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 12px 0; }
+  .card.off { opacity: .55; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 6px 0; }
+  .status { font-size: 13px; background: #f8f9fa; border-radius: 6px; padding: 6px 8px; margin-top: 6px; word-break: break-all; }
+  .err { color: #c92a2a; }
+  .ok { color: #2b8a3e; }
+  #flash { position: fixed; top: 10px; right: 10px; background: #212529; color: #fff; padding: 8px 12px; border-radius: 6px; display: none; }
+  #log { font-size: 12px; color: #495057; max-height: 260px; overflow: auto; }
+  code { background: #f1f3f5; padding: 0 3px; border-radius: 3px; }
+</style>
+</head>
+<body>
+  <h1>ページ見張り：設定と一覧</h1>
+  <div id="flash"></div>
+
+  <h2>通知先（ntfy）</h2>
+  <label>サーバー <span class="hint">（ふつうは https://ntfy.sh のまま）</span></label>
+  <input id="server" type="text" class="wide">
+  <label>トピック名 <span class="hint">（Mac の mac/config.env の NTFY_TOPIC と同じ文字。iPhone の ntfy アプリで購読しているもの）</span></label>
+  <input id="topic" type="text" class="wide" autocomplete="off">
+  <label>確認しない時間帯（日本時間・共通） <span class="hint">（例 <code>1-7:30</code> … 1:00〜7:30 は休む。空欄なら一日中確認）</span></label>
+  <input id="quietHours" type="text">
+  <div class="row">
+    <button id="save" class="primary">保存</button>
+    <button id="test">テスト通知を送る</button>
+    <button id="checkAll">今すぐ全部確認</button>
+  </div>
+
+  <h2>見張りの一覧</h2>
+  <p class="hint">追加は、見張りたいページを開いて、拡張のボタン →「このページで場所を選ぶ」から。変更はその場で保存されます。</p>
+  <div id="list"></div>
+
+  <h2>記録</h2>
+  <div id="log"></div>
+
+  <script src="options.js" type="module"></script>
+</body>
+</html>

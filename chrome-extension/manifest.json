@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "notice-app ページ見張り",
+  "version": "1.0.0",
+  "description": "ページの指定した場所（ボタンや項目）の文字が変わったら、ntfy で iPhone に通知します。",
+  "permissions": ["storage", "alarms", "tabs", "scripting"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_popup": "popup.html", "default_title": "ページ見張り" },
+  "options_page": "options.html"
+}
