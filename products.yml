@@ -135,6 +135,28 @@ products:
     max_price: 15000
     interval_minutes: 5
 
+  # 遊戯王OCG「RARITY COLLECTION -CLIMAX SCENE EDITION-」（2027年2月27日発売）
+  # 定価：1パック 396円（税込）×15パック = 1BOX 5,940円（公式サイト yu-gi-oh.jp のお知らせより）
+  # 2026/11 時点の Yahoo の予約品は 13,900円など転売価格が多いので、定価帯だけを探す
+  # 出品名が英語の場合とカタカナの場合があるので、2 つに分けて探す
+  - name: 【Yahoo】遊戯王 レアコレ CLIMAX SCENE EDITION BOX
+    type: yahoo_search
+    keyword: 遊戯王 CLIMAX SCENE EDITION
+    must_include: CLIMAX
+    ng_keyword: 1パック バラ シングル スリーブ ローダー ファイル プレイマット 中古 開封済み
+    min_price: 5400
+    max_price: 6900
+    interval_minutes: 5
+
+  - name: 【Yahoo】遊戯王 レアコレ クライマックス・シーン BOX
+    type: yahoo_search
+    keyword: 遊戯王 クライマックス シーン エディション
+    must_include: クライマックス
+    ng_keyword: 1パック バラ シングル スリーブ ローダー ファイル プレイマット 中古 開封済み
+    min_price: 5400
+    max_price: 6900
+    interval_minutes: 5
+
   # ToLOVEる ダークネス 水着シリーズ「金色の闇」1/4サイズ（ユニオンクリエイティブ）を
   # Yahoo!ショッピングで定価帯の新着出品として探す
   # 定価 39,600円（税込・公式）。通販店では 37,000〜38,500円前後の出品あり（価格.com / Yahoo 2026/11 時点）
