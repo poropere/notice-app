@@ -22,6 +22,9 @@
   .ok { color: #2b8a3e; }
   #flash { position: fixed; top: 10px; right: 10px; background: #212529; color: #fff; padding: 8px 12px; border-radius: 6px; display: none; }
   #log { font-size: 12px; color: #495057; max-height: 260px; overflow: auto; }
+  #history { font-size: 12px; color: #495057; max-height: 360px; overflow: auto; }
+  #history table { border-collapse: collapse; width: 100%; }
+  #history td { border-bottom: 1px solid #f1f3f5; padding: 2px 6px; vertical-align: top; }
   code { background: #f1f3f5; padding: 0 3px; border-radius: 3px; }
 </style>
 </head>
@@ -53,6 +56,14 @@
 
   <h2>記録</h2>
   <div id="log"></div>
+
+  <h2>確認の履歴</h2>
+  <p class="hint">確認 1 回ごとに「何と読んだか」を残します（新しい順・約 1500 回分）。通知が来なかったときに、その時刻に何が見えていたかを確かめられます。</p>
+  <div class="row">
+    <select id="historyWatch"><option value="">すべての見張り</option></select>
+    <span class="hint" id="historyCount"></span>
+  </div>
+  <div id="history"></div>
 
   <script src="options.js" type="module"></script>
 </body>

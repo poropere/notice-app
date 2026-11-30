@@ -18,6 +18,7 @@ const ERROR_NOTIFY_AFTER = 3;         // 何回続けて読めなかったら知
 const MISSING_CONFIRM = 2;            // 「場所が消えた」と判断するまでの回数（読み込みの遅れと区別する）
 const MAX_TEXT = 300;
 const MAX_LOG = 80;
+const MAX_HISTORY = 1500;             // 確認ごとの履歴（1 分おき 1 件なら約 1 日分）
 
 // ------------------------------------------------------------------ 起動
 chrome.runtime.onInstalled.addListener(ensureAlarm);
@@ -61,6 +62,14 @@ async function addLog(text) {
   await chrome.storage.local.set({ log: entries.slice(0, MAX_LOG) });
 }
 
+// 確認 1 回ごとに「何と読んだか」を残す（通知が来なかったとき、何を見ていたか後から分かるように）
+async function addHistory(entry) {
+  const { history } = await chrome.storage.local.get("history");
+  const entries = history || [];
+  entries.unshift({ at: Date.now(), ...entry });
+  await chrome.storage.local.set({ history: entries.slice(0, MAX_HISTORY) });
+}
+
 // ------------------------------------------------------------------ 定期確認
 async function runDue({ force, onlyId } = {}) {
   const session = await chrome.storage.session.get(LOCK_KEY);
@@ -94,12 +103,15 @@ async function checkWatch(id, settings) {
   const result = await readPage(watch.url, watch.selector, settings.openIn || "tab");
   const label = watch.label || watch.url;
   const toSend = [];
+  // 履歴に残す 1 行。result の中身と、判定がどうなったか（note）
+  const hist = { id, label, ok: result.ok, status: result.status || 0, found: !!result.found, text: result.text ?? "", note: "" };
 
   await updateWatch(id, (w) => {
     const last = (w.last = w.last || {});
     last.checkedAt = Date.now();
 
     if (!result.ok) {
+      hist.note = `読み取り失敗（${result.error}）`;
       last.errorCount = (last.errorCount || 0) + 1;
       last.error = result.error;
       if (last.errorCount === ERROR_NOTIFY_AFTER) {
@@ -128,20 +140,25 @@ async function checkWatch(id, settings) {
       value = result.text;
     } else {
       last.missingCount = (last.missingCount || 0) + 1;
-      if (last.missingCount < MISSING_CONFIRM) return; // まだ確定しない（表示が遅れただけかもしれない）
+      if (last.missingCount < MISSING_CONFIRM) { // まだ確定しない（表示が遅れただけかもしれない）
+        hist.note = `場所が見つからない（${last.missingCount} 回目・様子見）`;
+        return;
+      }
       value = null;
     }
 
     if (!("value" in last)) {          // 初回は記録するだけ
       last.value = value;
       last.changedAt = Date.now();
+      hist.note = "初回の記録";
       return;
     }
     const prev = last.value;
-    if (value === prev) return;
+    if (value === prev) { hist.note = "変化なし"; return; }
 
     last.value = value;
     last.changedAt = Date.now();
+    hist.note = shouldNotify(w, prev, value) ? "変化あり → 通知" : "変化あり（条件に合わず通知なし）";
     if (shouldNotify(w, prev, value)) {
       toSend.push({
         title: `【見張り】${label}`,
@@ -152,6 +169,7 @@ async function checkWatch(id, settings) {
     }
   });
 
+  await addHistory(hist);
   if (!result.ok) await addLog(`${label}: 読み取り失敗（${result.error}）`);
   for (const n of toSend) {
     try {

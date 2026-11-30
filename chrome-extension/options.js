@@ -190,11 +190,41 @@ async function renderLog() {
     : '<span class="hint">まだありません。</span>';
 }
 
+// ------------------------------------------------------------------ 確認の履歴
+function fmtSec(ms) {
+  return new Date(ms).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+async function renderHistory() {
+  const { history = [], watches = [] } = await chrome.storage.local.get(["history", "watches"]);
+  const sel = $("historyWatch");
+  const chosen = sel.value;
+  sel.innerHTML = '<option value="">すべての見張り</option>' +
+    watches.map((w) => `<option value="${esc(w.id)}" ${w.id === chosen ? "selected" : ""}>${esc(w.label)}</option>`).join("");
+  const rows = chosen ? history.filter((h) => h.id === chosen) : history;
+  $("historyCount").textContent = `${rows.length} 件`;
+  if (!rows.length) {
+    $("history").innerHTML = '<span class="hint">まだありません（この版に更新してからの確認が残ります）。</span>';
+    return;
+  }
+  $("history").innerHTML = "<table>" + rows.slice(0, 300).map((h) => {
+    const seen = !h.ok ? "—" : !h.found ? "（場所が見つかりません）" : h.text || "（空欄）";
+    const cls = !h.ok ? "err" : h.note.startsWith("変化あり") ? "ok" : "";
+    return `<tr><td style="white-space:nowrap">${fmtSec(h.at)}</td>` +
+      (chosen ? "" : `<td>${esc(h.label)}</td>`) +
+      `<td><b>${esc(seen)}</b></td><td class="${cls}">${esc(h.note)}${h.status ? `（HTTP ${h.status}）` : ""}</td></tr>`;
+  }).join("") + "</table>" + (rows.length > 300 ? '<p class="hint">新しい 300 件だけ表示しています。</p>' : "");
+}
+
+$("historyWatch").addEventListener("change", renderHistory);
+
 chrome.storage.onChanged.addListener((changes) => {
   if (changes.watches || changes.settings) renderList();
   if (changes.log) renderLog();
+  if (changes.history || changes.watches) renderHistory();
 });
 
 await loadSettings();
 await renderList();
 await renderLog();
+await renderHistory();
