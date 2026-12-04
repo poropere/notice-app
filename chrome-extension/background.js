@@ -1,7 +1,7 @@
 // notice-app ページ見張り：裏で動く本体
 //
 // 1 分ごとに起きて、確認の時刻になった見張りだけ、今のウィンドウの裏のタブ（または最小化した
-// 専用ウィンドウ）でページを開き直し、指定した場所の文字を読んで前回と比べる。変わっていたら ntfy に送る。
+// 専用ウィンドウ）でページを開き直し、指定した場所の文字を読んで前回と比べる。変わっていたら Pushover / ntfy（設定した方）に送る。
 //
 // ボット対策の回避はしない：普段の Chrome でページを開くだけで、名乗り（User-Agent）は変えない。
 // 確認間隔は既定 5 分・最短 1 分。403 などで読めないときは何度も開き直さず、通常の間隔で様子を見る。
@@ -173,7 +173,7 @@ async function checkWatch(id, settings) {
   if (!result.ok) await addLog(`${label}: 読み取り失敗（${result.error}）`);
   for (const n of toSend) {
     try {
-      await sendNtfy(settings, n);
+      await sendNotify(settings, n);
       await addLog(`${label}: 通知しました「${n.title}」`);
     } catch (e) {
       await addLog(`${label}: 通知の送信に失敗（${e.message}）`);
@@ -304,9 +304,48 @@ function readElement(selector, maxText) {
   };
 }
 
-// ------------------------------------------------------------------ ntfy
-export async function sendNtfy(settings, { title, message, tags, click }) {
-  if (!settings.topic) throw new Error("ntfy のトピックが設定されていません（設定画面で入力してください）");
+// ------------------------------------------------------------------ 通知（Pushover / ntfy）
+// 設定されている送り先すべてに送る。片方が失敗しても、もう片方には送る。
+export function notifyTargets(settings) {
+  const targets = [];
+  if (settings.pushoverUser && settings.pushoverToken) targets.push("Pushover");
+  if (settings.topic && settings.ntfyEnabled !== false) targets.push("ntfy");
+  return targets;
+}
+
+export async function sendNotify(settings, n) {
+  const targets = notifyTargets(settings);
+  if (!targets.length) throw new Error("通知先が設定されていません（設定画面で Pushover か ntfy を入力してください）");
+  const errors = [];
+  for (const t of targets) {
+    try {
+      if (t === "Pushover") await sendPushover(settings, n);
+      else await sendNtfy(settings, n);
+    } catch (e) {
+      errors.push(`${t}: ${e.message}`);
+    }
+  }
+  if (errors.length === targets.length) throw new Error(errors.join(" / "));
+  if (errors.length) console.warn("一部の通知に失敗:", errors.join(" / "));
+}
+
+async function sendPushover(settings, { title, message, click }) {
+  const body = new URLSearchParams({
+    token: settings.pushoverToken,
+    user: settings.pushoverUser,
+    title: String(title).slice(0, 250),
+    message: String(message || " ").slice(0, 1024),
+    priority: "0",
+  });
+  if (click) {
+    body.set("url", click.slice(0, 512));
+    body.set("url_title", "ページを開く");
+  }
+  const resp = await fetch("https://api.pushover.net/1/messages.json", { method: "POST", body });
+  if (!resp.ok) throw new Error(`Pushover が HTTP ${resp.status} を返しました`);
+}
+
+async function sendNtfy(settings, { title, message, tags, click }) {
   const server = (settings.server || "https://ntfy.sh").replace(/\/+$/, "");
   const payload = { topic: settings.topic, title, message, priority: 4, tags: tags || ["eyes"] };
   if (click) {
@@ -356,7 +395,7 @@ async function handle(msg, sender) {
     case "checkAll":
       return runDue({ force: true });
     case "testNotify":
-      await sendNtfy(await getSettings(), {
+      await sendNotify(await getSettings(), {
         title: "【見張り】テスト通知",
         message: "Chrome の見張り機能から iPhone に届いていれば設定完了です。",
         tags: ["white_check_mark"],

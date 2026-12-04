@@ -32,10 +32,16 @@
   <h1>ページ見張り：設定と一覧</h1>
   <div id="flash"></div>
 
-  <h2>通知先（ntfy）</h2>
-  <label>サーバー <span class="hint">（ふつうは https://ntfy.sh のまま）</span></label>
+  <h2>通知先</h2>
+  <p class="hint">Pushover と ntfy のうち、入力した方（両方なら両方）に送ります。キーは この Chrome の中だけに保存されます。</p>
+  <label>Pushover の User Key <span class="hint">（pushover.net にログインすると上に出る 30 文字）</span></label>
+  <input id="pushoverUser" type="password" class="wide" autocomplete="off">
+  <label>Pushover の API Token <span class="hint">（pushover.net で作ったアプリの 30 文字。Mac と同じものでよい）</span></label>
+  <input id="pushoverToken" type="password" class="wide" autocomplete="off">
+  <label><input id="ntfyEnabled" type="checkbox"> ntfy にも送る</label>
+  <label>ntfy のサーバー <span class="hint">（ふつうは https://ntfy.sh のまま）</span></label>
   <input id="server" type="text" class="wide">
-  <label>トピック名 <span class="hint">（Mac の mac/config.env の NTFY_TOPIC と同じ文字。iPhone の ntfy アプリで購読しているもの）</span></label>
+  <label>ntfy のトピック名 <span class="hint">（Mac の mac/config.env の NTFY_TOPIC と同じ文字。iPhone の ntfy アプリで購読しているもの）</span></label>
   <input id="topic" type="text" class="wide" autocomplete="off">
   <label>確認しない時間帯（日本時間・共通） <span class="hint">（例 <code>1-7:30</code> … 1:00〜7:30 は休む。空欄なら一日中確認）</span></label>
   <input id="quietHours" type="text">

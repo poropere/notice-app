@@ -30,6 +30,9 @@ async function loadSettings() {
   const { settings = {} } = await chrome.storage.local.get("settings");
   $("server").value = settings.server || "https://ntfy.sh";
   $("topic").value = settings.topic || "";
+  $("pushoverUser").value = settings.pushoverUser || "";
+  $("pushoverToken").value = settings.pushoverToken || "";
+  $("ntfyEnabled").checked = settings.ntfyEnabled !== false;
   $("quietHours").value = settings.quietHours ?? DEFAULT_QUIET_HOURS;
   $("openIn").value = settings.openIn || "tab";
 }
@@ -42,9 +45,16 @@ $("save").addEventListener("click", async () => {
     flash(e.message);
     return;
   }
+  for (const [id, name] of [["pushoverUser", "User Key"], ["pushoverToken", "API Token"]]) {
+    const v = $(id).value.trim();
+    if (v && !/^[A-Za-z0-9]{30}$/.test(v)) {
+      flash(`Pushover の ${name} は英数字 30 文字です（今は ${v.length} 文字）。コピーし直してください`);
+      return;
+    }
+  }
   const { settings = {} } = await chrome.storage.local.get("settings");
   await chrome.storage.local.set({
-    settings: { ...settings, server: $("server").value.trim() || "https://ntfy.sh", topic: $("topic").value.trim(), quietHours, openIn: $("openIn").value },
+    settings: { ...settings, server: $("server").value.trim() || "https://ntfy.sh", topic: $("topic").value.trim(), pushoverUser: $("pushoverUser").value.trim(), pushoverToken: $("pushoverToken").value.trim(), ntfyEnabled: $("ntfyEnabled").checked, quietHours, openIn: $("openIn").value },
   });
   flash("保存しました");
 });
