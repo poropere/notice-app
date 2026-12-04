@@ -1,0 +1,354 @@
+"""あみあみ Yahoo!店の「発売済・在庫品」なのに在庫なしの商品を 1 分ごとに見張り、
+在庫が戻ったら ntfy で通知するスクリプト（Mac の launchd から 1 分ごとに起動する）。
+
+考え方:
+    あみあみは、再入荷の予定がある商品は売り切れても名前が《発売済・在庫品》のまま、
+    予定がない商品は《在庫切れ》に名前を変えているように見える（2026-12 の観察）。
+    そこで Yahoo 商品検索 API で「フィギュア本体・新品・名前に 発売済・在庫品・在庫なし」の
+    一覧（2026-12-04 時点で約 400 件 = 50 件 × 9 回の問い合わせ）を毎回読み、
+    前回あったのに今回消えた商品だけを 1 件ずつ確かめる。
+        在庫あり                  → 在庫復活として通知（本店と Yahoo!店の 2 つのボタン付き）
+        名前が《在庫切れ》などに変化 → 再入荷の予定がなくなったとみなし通知しない
+        見つからない              → 販売終了とみなし通知しない
+    どれだったかは mac/logs/amiami-restock-events.jsonl に 1 行ずつ残す（推測が正しいかの検証用）。
+
+使い方:
+    python amiami_restock.py            # 1 回確認する（launchd から呼ばれる）
+    python amiami_restock.py --dry-run  # 確認して結果を表示するだけ（通知も保存もしない）
+
+設定:
+    amiami_restock.yml   通知を絞り込む条件（キーワード・除外語・価格・休む時間帯）
+    環境変数 YAHOO_APP_ID / NTFY_TOPIC（mac/config.env から読み込まれる）
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+import requests
+import yaml
+
+import monitor  # notify と時間帯の判定を使い回す
+
+BASE_DIR = Path(__file__).resolve().parent
+CONFIG_FILE = BASE_DIR / "amiami_restock.yml"
+STATE_FILE = BASE_DIR / "state-amiami-restock.json"
+EVENTS_FILE = BASE_DIR / "mac" / "logs" / "amiami-restock-events.jsonl"
+
+ENDPOINT = "https://shopping.yahooapis.jp/ShoppingWebService/V3/itemSearch"
+HEADERS = {"User-Agent": "product-release-notifier/1.0"}  # appid はクエリーで渡す
+PAGE_SIZE = 50
+MAX_WINDOW = 1000            # Yahoo は start + results が 1,000 まで
+REQUEST_GAP = 1.2            # 問い合わせの間隔（秒）。公式の目安は 1 クエリー/秒
+TIME_BUDGET = 45             # 1 回の実行に使う最大の秒数（次の 1 分に食い込まないように）
+MAX_CONFIRM_PER_RUN = 15     # 1 回に確かめる「消えた商品」の数。あふれた分は次回へ持ち越す
+MAX_EVENTS_IN_STATE = 200
+
+# 一覧の条件（ここを変えると見張る範囲が変わる）
+LIST_PARAMS = {
+    "seller_id": "amiami",
+    "genre_category_id": 15170,   # ゲーム、おもちゃ > フィギュア > フィギュア本体
+    "condition": "new",
+    "in_stock": "false",
+    "query": "発売済・在庫品",
+    "sort": "+price",             # 並びを安定させる（ページの境目で抜け・重複が出にくい）
+}
+RELEASED_MARK = "発売済・在庫品"
+
+
+# --------------------------------------------------------------------------
+# Yahoo API
+# --------------------------------------------------------------------------
+
+class Budget:
+    """問い合わせの回数と時間を管理する（間隔も空ける）"""
+
+    def __init__(self) -> None:
+        self.start = time.monotonic()
+        self.calls = 0
+        self._last = 0.0
+
+    def left(self) -> float:
+        return TIME_BUDGET - (time.monotonic() - self.start)
+
+    def wait(self) -> None:
+        gap = REQUEST_GAP - (time.monotonic() - self._last)
+        if gap > 0:
+            time.sleep(gap)
+        self._last = time.monotonic()
+        self.calls += 1
+
+
+def yahoo(budget: Budget, **params) -> dict:
+    app_id = os.environ.get("YAHOO_APP_ID")
+    if not app_id:
+        raise RuntimeError("環境変数 YAHOO_APP_ID が設定されていません")
+    budget.wait()
+    resp = requests.get(ENDPOINT, params={"appid": app_id, **params}, headers=HEADERS, timeout=20)
+    if resp.status_code == 429:
+        raise RuntimeError("Yahoo API の利用制限中です（429）")
+    if resp.status_code != 200:
+        raise RuntimeError(f"Yahoo API エラー {resp.status_code}: {resp.text[:200]}")
+    return resp.json()
+
+
+def item_of(hit: dict) -> dict:
+    code = hit.get("code", "")
+    return {
+        "code": code,
+        "name": hit.get("name", ""),
+        "price": hit.get("price"),
+        "url": hit.get("url", ""),
+        "in_stock": bool(hit.get("inStock")),
+    }
+
+
+def fetch_list(budget: Budget) -> tuple[dict[str, dict], bool]:
+    """在庫なしの一覧を全部読む。読み切れたかどうかも返す。
+    1,000 件を超える価格帯は半分に分けて読む。"""
+    items: dict[str, dict] = {}
+    complete = True
+    ranges = [(0, 9_999_999)]
+    while ranges:
+        lo, hi = ranges.pop(0)
+        start = 1
+        while True:
+            if budget.left() < 3:
+                return items, False
+            j = yahoo(budget, **LIST_PARAMS, price_from=lo, price_to=hi,
+                      results=PAGE_SIZE, start=start)
+            total = j.get("totalResultsAvailable", 0)
+            if start == 1 and total > MAX_WINDOW and hi - lo > 1:
+                mid = (lo + hi) // 2
+                ranges[:0] = [(lo, mid), (mid + 1, hi)]
+                break
+            for h in j.get("hits") or []:
+                it = item_of(h)
+                items[it["code"]] = it
+            start += PAGE_SIZE
+            if start > min(total, MAX_WINDOW):
+                if total > MAX_WINDOW:
+                    complete = False  # 1 円単位でも 1,000 件を超える（まず起きない）
+                break
+    return items, complete
+
+
+def gcode_of(code: str) -> str:
+    """amiami_figure-197785 → FIGURE-197785（本店の商品コード）"""
+    return code.split("_", 1)[-1].upper()
+
+
+def plain_name(name: str) -> str:
+    return re.sub(r"[《【\[].*?[》】\]]", " ", name).strip()
+
+
+def lookup(budget: Budget, item: dict) -> dict | None:
+    """1 商品の今の状態を調べる。見つからなければ None"""
+    for query in (gcode_of(item["code"]), plain_name(item["name"])[:60]):
+        if not query or budget.left() < 2:
+            continue
+        j = yahoo(budget, seller_id="amiami", query=query, results=20)
+        for h in j.get("hits") or []:
+            if h.get("code") == item["code"]:
+                return item_of(h)
+    return None
+
+
+# --------------------------------------------------------------------------
+# 設定（通知の絞り込み）
+# --------------------------------------------------------------------------
+
+def load_config() -> dict:
+    if not CONFIG_FILE.exists():
+        return {}
+    with CONFIG_FILE.open(encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+def words(value) -> list[str]:
+    return [w for w in monitor.as_list(value) if w]
+
+
+def wanted(item: dict, cfg: dict) -> tuple[bool, str]:
+    """通知するかどうかと、その理由"""
+    name = item["name"]
+    # 優先語（例：「美少女」）が入っていれば、除外語に当たっても除外しない
+    always = [w for w in words(cfg.get("always_keywords")) if w in name]
+    exclude = [w for w in words(cfg.get("exclude_keywords")) if w in name]
+    if exclude and not always:
+        return False, f"除外語「{exclude[0]}」"
+    include = words(cfg.get("keywords"))
+    if include and not any(w in name for w in include):
+        return False, "キーワードに当てはまらない"
+    price = item.get("price") or 0
+    if cfg.get("min_price") is not None and price < int(cfg["min_price"]):
+        return False, f"{price} 円は下限より安い"
+    if cfg.get("max_price") is not None and price > int(cfg["max_price"]):
+        return False, f"{price} 円は上限より高い"
+    return True, ""
+
+
+# --------------------------------------------------------------------------
+# 状態と記録
+# --------------------------------------------------------------------------
+
+def load_state() -> dict:
+    if STATE_FILE.exists():
+        with STATE_FILE.open(encoding="utf-8") as f:
+            return json.load(f)
+    return {}
+
+
+def save_state(state: dict) -> None:
+    tmp = STATE_FILE.with_suffix(".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=1, sort_keys=True)
+    tmp.replace(STATE_FILE)
+
+
+def record(kind: str, item: dict, note: str, dry_run: bool) -> dict:
+    ev = {"at": datetime.now(monitor.JST).strftime("%Y-%m-%d %H:%M:%S"), "kind": kind,
+          "code": item["code"], "name": item["name"], "price": item.get("price"), "note": note}
+    print(f"  [{kind}] {item['name'][:60]}（{note}）")
+    if not dry_run:
+        EVENTS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with EVENTS_FILE.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+    return ev
+
+
+def send_restock(item: dict, dry_run: bool) -> None:
+    gcode = gcode_of(item["code"])
+    honten = f"https://www.amiami.jp/top/detail/detail?gcode={gcode}"
+    yahoo_url = item.get("url") or f"https://store.shopping.yahoo.co.jp/amiami/{gcode.lower()}.html"
+    price = f"{item['price']:,} 円（Yahoo!店）\n" if item.get("price") else ""
+    monitor.notify(
+        "【在庫復活】あみあみ",
+        f"{plain_name(item['name'])}\n{price}Yahoo!店で在庫ありになりました。本店も確認してください。",
+        click_url=honten,
+        # 本店は Safari で開きたい（利用者の指定・2026-12-04）。iPhone（iOS 17 以降）は
+        # x-safari-https:// で始まるリンクを、アプリ内ブラウザではなく Safari で開く
+        actions=[("本店で開く", "x-safari-" + honten), ("Yahoo!店で開く", yahoo_url)],
+        tags=["tada"],
+        dry_run=dry_run,
+    )
+
+
+# --------------------------------------------------------------------------
+# 本体
+# --------------------------------------------------------------------------
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="あみあみ 在庫復活の見張り（Yahoo!店）")
+    parser.add_argument("--dry-run", action="store_true", help="通知・保存をしない")
+    parser.add_argument("--test", action="store_true",
+                        help="在庫復活の通知の見本を 1 件送る（ボタンの見え方の確認用）")
+    args = parser.parse_args()
+    dry = args.dry_run
+
+    if args.test:
+        send_restock({"code": "amiami_figure-201812", "price": 39600, "url": "",
+                      "name": "【テスト】ToLOVEる-とらぶる-ダークネス 水着シリーズ 「金色の闇」 1/4 完成品フィギュア"},
+                     dry_run=False)
+        return 0
+
+    cfg = load_config()
+    quiet = cfg.get("quiet_hours", "1-7:30")   # 書かなければ products.yml と同じ夜間停止
+    try:
+        resting = monitor.in_quiet_hours({"quiet_hours": quiet})
+    except ValueError as e:
+        print(f"⚠ quiet_hours: {e}（休まず確認します）")
+        resting = False
+    if not dry and resting:
+        print(f"スキップ（確認しない時間帯 {quiet}）")
+        return 0
+
+    state = load_state()
+    prev: dict[str, dict] = state.get("items", {})
+    pending: list[str] = state.get("pending", [])   # 前回確かめきれなかった「消えた商品」
+    budget = Budget()
+
+    try:
+        current, complete = fetch_list(budget)
+    except Exception as e:  # noqa: BLE001
+        print(f"一覧を読めませんでした: {e}")
+        return 1
+    print(f"在庫なし（発売済・在庫品）: {len(current)} 件 / 問い合わせ {budget.calls} 回"
+          + ("" if complete else "（読み切れず）"))
+
+    if not prev:
+        print("初回のため一覧を記録するだけです（次回から比べます）")
+        if not dry and complete:
+            save_state({"items": current, "pending": [], "events": [],
+                        "updated": datetime.now(monitor.JST).isoformat(timespec="seconds")})
+        return 0
+    if not complete:
+        # 途中までしか読めなかった回は比べない（読めなかった分を「消えた」と勘違いしないため）
+        print("一覧を読み切れなかったため、今回は比べません")
+        return 0
+
+    disappeared = [c for c in prev if c not in current and c not in pending]
+    queue = pending + disappeared
+    events = state.get("events", [])
+    keep: dict[str, dict] = {}      # 確認の結果、まだ見張り続ける商品
+    still_pending: list[str] = []
+
+    limited = False   # 利用制限（429）を受けたら、この回はもう問い合わせない
+    for i, code in enumerate(queue):
+        item = prev.get(code)
+        if item is None:
+            continue
+        if limited or i >= MAX_CONFIRM_PER_RUN or budget.left() < 3:
+            still_pending.append(code)
+            continue
+        try:
+            now_item = lookup(budget, item)
+        except Exception as e:  # noqa: BLE001
+            print(f"  {item['name'][:40]}: 確認できませんでした（{e}）。次回もう一度")
+            still_pending.append(code)
+            limited = "429" in str(e)
+            continue
+
+        if now_item is None:
+            events.append(record("販売終了?", item, "Yahoo!店で見つからない", dry))
+        elif now_item["in_stock"]:
+            ok, why = wanted(now_item, cfg)
+            if ok:
+                events.append(record("在庫復活", now_item, "通知しました", dry))
+                try:
+                    send_restock(now_item, dry)
+                except Exception as e:  # noqa: BLE001
+                    print(f"  通知の送信に失敗しました: {e}")
+            else:
+                events.append(record("在庫復活", now_item, f"通知しない（{why}）", dry))
+        elif RELEASED_MARK not in now_item["name"]:
+            mark = (re.findall(r"《([^》]+)》", now_item["name"]) or ["名前が変化"])[-1]
+            events.append(record("見張り終了", now_item, f"名前が《{mark}》に変わった", dry))
+        else:
+            # まだ在庫なしで名前もそのまま（検索の一時的な揺れ）。見張りを続ける
+            keep[code] = now_item
+
+    if disappeared:
+        print(f"一覧から消えた商品: {len(disappeared)} 件（持ち越し {len(still_pending)} 件）")
+
+    if not dry:
+        items = dict(current)
+        items.update(keep)
+        for code in still_pending:           # 確かめきれなかった分も覚えておく
+            if code in prev:
+                items[code] = prev[code]
+        save_state({"items": items, "pending": still_pending,
+                    "events": events[-MAX_EVENTS_IN_STATE:],
+                    "updated": datetime.now(monitor.JST).isoformat(timespec="seconds")})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

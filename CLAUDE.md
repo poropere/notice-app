@@ -6,6 +6,8 @@
 ## 仕組み
 
 - `products.yml` に監視対象を書く → `monitor.py` が確認 → 変化があれば ntfy 経由で iPhone に通知。
+  - **Pushover を試験中（2026-12-04〜）**：ntfy で通知が届かないことがあるため、`mac/config.env` に `PUSHOVER_USER`・`PUSHOVER_TOKEN` があれば ntfy と Pushover の両方に送る（`bash mac/notice.sh pushover-setup` で設定）。Pushover はリンクのボタンが 1 つだけなので、2 つ目以降のリンクは本文の下に並ぶ。どちらが確実に届くか比べて、ntfy をやめるかは利用者が決める。
+    **2026-12-04 から Mac の通知は Pushover だけ**（利用者の指定。`mac/config.env` の `NTFY=off` で ntfy を停止中。再開はその行を消す）。Chrome 拡張も 1.4.0 から Pushover に送れる（設定画面で User Key・API Token を入力。「ntfy にも送る」で併用）。GitHub Actions の手動実行は ntfy のみ。
 - **監視はすべて自宅の Mac で行う（2026-11-28 移行）。** `mac/notice.sh` を launchd で 5 分ごとに実行。
   - `products.yml` の `default_runner: mac` により、`runner` を書いていない商品はすべて Mac が確認する。
     `runner: github` を付けた商品だけ GitHub Actions が確認する（環境変数 `MONITOR_RUNNER` で切り替え）。
@@ -61,12 +63,23 @@
 
 ## Chrome 拡張「ページ見張り」（`chrome-extension/`・2026-11-29 追加）
 
-- Distill のローカル監視と同じしくみの自作拡張。利用者の **普段の Chrome（Mac）** で、クリックで選んだ場所の文字の変化を見張り、ntfy に送る。
+- Distill のローカル監視と同じしくみの自作拡張。利用者の **普段の Chrome（Mac）** で、クリックで選んだ場所の文字の変化を見張り、Pushover / ntfy（設定した方）に送る。
   `monitor.py` とは別に動き、設定（見張り一覧・トピック名）は **Chrome の中（chrome.storage）だけ** に保存される。products.yml には書かない。
 - ページは既定で **今のウィンドウの裏のタブ** で開く（最小化ウィンドウだとあみあみが 403 のままだった）。最初の 403（サイトの確認ページ）はすぐ失敗扱いにせず、自動で開き直されるのを最大 30 秒待つ。
 - 見張りの追加は Mac の画面でクリックが必要なので、Claude が代わりに追加することはできない。利用者に README の手順を案内する。
 - 間隔は既定 5 分・**最短 1 分**（利用者の判断で 2026-11-29 に Chrome 拡張だけ短縮。monitor.py は最短 5 分のまま）。既定の休み 1:00〜7:30（設定画面で変更可）。403 などで拒否されたら回避せず「読み取れません」と通知するだけ。
 - コードを変えたら、利用者に `chrome://extensions` で「ページ見張り」の更新（↻）を押してもらう必要がある。
+
+## あみあみ在庫復活の見張り（`amiami_restock.py`・2026-12-04 追加）
+
+- あみあみ Yahoo!店（`seller_id=amiami`）を Yahoo 商品検索 API で見張る。条件は「フィギュア本体（genre 15170）・新品・名前に《発売済・在庫品》・在庫なし」（約 400 件・9 回の問い合わせ）。
+  一覧から消えた商品だけ確かめ、在庫ありなら通知（ntfy のボタンは「本店で開く」「Yahoo!店で開く」の 2 つ）。名前が《在庫切れ》に変われば見張り終了、見つからなければ販売終了扱い。
+- `mac/notice.sh` の launchd ジョブ `com.notice-app.amiami-restock` が **1 分ごと** に起動する（`start` で 5 分ごとの監視と一緒に登録）。
+  **1 分間隔は利用者の指定（2026-12-04）。Yahoo の API だけを使い、あみあみ本店には問い合わせない。** 状態は `state-amiami-restock.json`、出来事の記録は `mac/logs/amiami-restock-events.jsonl`（どちらも Git 管理外）。
+- 通知の絞り込みは `amiami_restock.yml`（keywords / exclude_keywords / min_price / max_price / quiet_hours）。
+  2026-12-04 利用者の指定で「⑩ 1/3〜1/8 スケール」「⑪ その他（ノンスケール完成品など）」だけ通知し、①グッズ〜⑨可動フィギュアは `exclude_keywords` で除外している（ジャンルごとにコメント付き）。
+- 本店と Yahoo!店の在庫は一致しないことがある（2026-12-03 に FIGURE-211941 で確認）。本命の商品は Chrome 拡張で本店も見張るよう案内する。
+- 予約の復活（名前に「予約」・在庫なし。約 2,700 件）は未実装。実装するときは、在庫復活の問い合わせ枠を必ず先に確保し、残りの枠で予約の一覧を前回の続きから読む（読み切れない分は次の回へ持ち越す）方式にする（利用者の指定）。
 
 ## 編集時の注意
 
@@ -92,4 +105,4 @@
 
 - Secrets の値やアクセスキーをファイルやログに書かない。
 - `state.json` を手で書き換えない（通知の重複や取りこぼしの原因になる）。
-- 確認間隔を 5 分より短くしない（例外：Chrome 拡張は利用者の指定で最短 1 分）／ボット対策の回避（IP 偽装など）を試みない。
+- 確認間隔を 5 分より短くしない（例外：Chrome 拡張と `amiami_restock.py` は利用者の指定で 1 分）／ボット対策の回避（IP 偽装など）を試みない。

@@ -4,9 +4,12 @@
 # 使い方（ターミナルで notice-app のフォルダに移動してから）:
 #   bash mac/notice.sh setup               最初に 1 回だけ（Python の準備と通知先の設定）
 #   bash mac/notice.sh test                iPhone にテスト通知を送る
+#   bash mac/notice.sh pushover-setup      Pushover にも通知を送るよう設定する（ntfy と同時に届く）
 #   bash mac/notice.sh dry-run             Mac 担当（runner: mac）の商品を試しに確認する（通知・保存なし）
 #   bash mac/notice.sh dry-run "商品名"    その 1 件だけ試す（enabled: false の商品も試せる）
-#   bash mac/notice.sh start               5 分ごとの自動監視を始める（再起動後も自動で再開）
+#   bash mac/notice.sh restock-dry-run     あみあみ在庫復活の見張りを 1 回試す（通知・保存なし）
+#   bash mac/notice.sh restock-test        在庫復活の通知の見本を iPhone に送る（ボタンの見え方の確認）
+#   bash mac/notice.sh start               自動監視を始める（5 分ごと＋在庫復活の見張りは 1 分ごと。再起動後も自動で再開）
 #   bash mac/notice.sh stop                自動監視を止める
 #   bash mac/notice.sh status              動いているかと、最近の記録を表示する
 #   bash mac/notice.sh log                 記録（ログ）を流し続けて表示する（Control + C で終了）
@@ -24,12 +27,15 @@ CONFIG="$MAC_DIR/config.env"
 LOG_DIR="$MAC_DIR/logs"
 LOG="$LOG_DIR/monitor.log"
 LOG_MAX_BYTES=5000000
+RESTOCK_LOG="$LOG_DIR/amiami-restock.log"
 
 LABEL="com.notice-app.monitor"
 AWAKE_LABEL="com.notice-app.awake"
+RESTOCK_LABEL="com.notice-app.amiami-restock"
 AGENTS="$HOME/Library/LaunchAgents"
 PLIST="$AGENTS/$LABEL.plist"
 AWAKE_PLIST="$AGENTS/$AWAKE_LABEL.plist"
+RESTOCK_PLIST="$AGENTS/$RESTOCK_LABEL.plist"
 GUI="gui/$(id -u)"
 
 say() { printf '%s\n' "$*"; }
@@ -128,6 +134,31 @@ cmd_test() {
   "$PY" "$REPO_DIR/monitor.py" --test
 }
 
+cmd_pushover_setup() {
+  [ -f "$CONFIG" ] || die "設定がありません。先に bash mac/notice.sh setup を実行してください"
+  say "● Pushover の設定をします（入力した内容は mac/config.env だけに保存され、GitHub には送られません）"
+  say "  画面には表示されません。貼り付けたら Enter を押してください。"
+  user=""; token=""
+  while [ -z "$user" ]; do
+    read -r -s -p "  User Key（pushover.net にログインして右上に出る 30 文字）: " user; say ""
+  done
+  while [ -z "$token" ]; do
+    read -r -s -p "  API Token（作ったアプリの画面に出る 30 文字）: " token; say ""
+  done
+  tmp="$CONFIG.tmp"
+  umask 077
+  grep -v '^PUSHOVER_USER=\|^PUSHOVER_TOKEN=' "$CONFIG" > "$tmp" || true
+  {
+    printf 'PUSHOVER_USER=%q\n' "$user"
+    printf 'PUSHOVER_TOKEN=%q\n' "$token"
+  } >> "$tmp"
+  mv "$tmp" "$CONFIG"
+  chmod 600 "$CONFIG"
+  say "  保存しました。次の通知から ntfy と Pushover の両方に届きます。"
+  say "  確認： bash mac/notice.sh restock-test"
+  say "  （Pushover をやめるときは mac/config.env の PUSHOVER_ で始まる 2 行を消してください）"
+}
+
 cmd_dry_run() {
   pull_latest
   load_env
@@ -154,6 +185,31 @@ cmd_run() {
   } >> "$LOG" 2>&1
 }
 
+cmd_restock_test() {
+  load_env
+  "$PY" "$REPO_DIR/amiami_restock.py" --test
+}
+
+cmd_restock_dry_run() {
+  load_env
+  "$PY" "$REPO_DIR/amiami_restock.py" --dry-run
+}
+
+cmd_restock_run() {
+  # launchd から 1 分ごとに呼ばれる。Yahoo の API を読むだけなので git pull は 5 分ごとの監視に任せる
+  mkdir -p "$LOG_DIR"
+  if [ -f "$RESTOCK_LOG" ] && [ "$(wc -c < "$RESTOCK_LOG" | tr -d ' ')" -gt "$LOG_MAX_BYTES" ]; then
+    mv -f "$RESTOCK_LOG" "$RESTOCK_LOG.old"
+  fi
+  {
+    say ""
+    say "===== $(date '+%Y-%m-%d %H:%M:%S') ====="
+    load_env
+    "$PY" "$REPO_DIR/amiami_restock.py"
+    say "(終了コード $?)"
+  } >> "$RESTOCK_LOG" 2>&1
+}
+
 write_plists() {
   mkdir -p "$AGENTS" "$LOG_DIR"
   cat > "$PLIST" <<EOF
@@ -169,6 +225,27 @@ write_plists() {
     <string>run</string>
   </array>
   <key>StartInterval</key><integer>300</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>$LOG_DIR/launchd.log</string>
+  <key>StandardErrorPath</key><string>$LOG_DIR/launchd.log</string>
+</dict>
+</plist>
+EOF
+
+  # あみあみ在庫復活の見張り（Yahoo API・1 分ごと。利用者の指定・2026-12-04）
+  cat > "$RESTOCK_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$RESTOCK_LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>$MAC_DIR/notice.sh</string>
+    <string>restock-run</string>
+  </array>
+  <key>StartInterval</key><integer>60</integer>
   <key>RunAtLoad</key><true/>
   <key>StandardOutPath</key><string>$LOG_DIR/launchd.log</string>
   <key>StandardErrorPath</key><string>$LOG_DIR/launchd.log</string>
@@ -199,6 +276,7 @@ EOF
 unload_agents() {
   launchctl bootout "$GUI/$LABEL" >/dev/null 2>&1 || true
   launchctl bootout "$GUI/$AWAKE_LABEL" >/dev/null 2>&1 || true
+  launchctl bootout "$GUI/$RESTOCK_LABEL" >/dev/null 2>&1 || true
 }
 
 cmd_start() {
@@ -207,13 +285,14 @@ cmd_start() {
   unload_agents
   launchctl bootstrap "$GUI" "$AWAKE_PLIST" || die "スリープ防止の登録に失敗しました"
   launchctl bootstrap "$GUI" "$PLIST" || die "自動監視の登録に失敗しました"
-  say "● 自動監視を開始しました（5 分ごと。Mac を再起動しても自動で再開します）"
+  launchctl bootstrap "$GUI" "$RESTOCK_PLIST" || die "在庫復活の見張りの登録に失敗しました"
+  say "● 自動監視を開始しました（5 分ごと＋あみあみ在庫復活の見張りは 1 分ごと。Mac を再起動しても自動で再開します）"
   say "  1 回目はすぐに実行されます。1 分ほどしたら bash mac/notice.sh status で結果を確認できます"
 }
 
 cmd_stop() {
   unload_agents
-  rm -f "$PLIST" "$AWAKE_PLIST"
+  rm -f "$PLIST" "$AWAKE_PLIST" "$RESTOCK_PLIST"
   say "● 自動監視を止めました（再開は bash mac/notice.sh start）"
 }
 
@@ -222,6 +301,11 @@ cmd_status() {
     say "● 自動監視: 動作中（5 分ごと）"
   else
     say "● 自動監視: 停止中（開始するには bash mac/notice.sh start）"
+  fi
+  if launchctl print "$GUI/$RESTOCK_LABEL" >/dev/null 2>&1; then
+    say "● あみあみ在庫復活の見張り: 動作中（1 分ごと）"
+  else
+    say "● あみあみ在庫復活の見張り: 停止中"
   fi
   if launchctl print "$GUI/$AWAKE_LABEL" >/dev/null 2>&1; then
     say "● スリープ防止: 有効"
@@ -236,6 +320,16 @@ cmd_status() {
   else
     say "（まだ記録がありません）"
   fi
+  if [ -f "$RESTOCK_LOG" ]; then
+    say ""
+    say "── 在庫復活の見張り：直近の記録 ──"
+    awk '/^===== /{buf=""} {buf=buf $0 "\n"} END{printf "%s", buf}' "$RESTOCK_LOG"
+  fi
+  if [ -f "$LOG_DIR/amiami-restock-events.jsonl" ]; then
+    say ""
+    say "── 在庫復活の見張り：最近の出来事（新しい 5 件）──"
+    tail -n 5 "$LOG_DIR/amiami-restock-events.jsonl"
+  fi
 }
 
 cmd_log() {
@@ -248,14 +342,18 @@ sub="${1:-}"
 case "$sub" in
   setup)   cmd_setup ;;
   test)    cmd_test ;;
+  pushover-setup) cmd_pushover_setup ;;
   dry-run) cmd_dry_run "$@" ;;
+  restock-dry-run) cmd_restock_dry_run ;;
+  restock-test) cmd_restock_test ;;
+  restock-run) cmd_restock_run ;;
   run)     cmd_run ;;
   start)   cmd_start ;;
   stop)    cmd_stop ;;
   status)  cmd_status ;;
   log)     cmd_log ;;
   *)
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

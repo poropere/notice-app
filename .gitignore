@@ -3,6 +3,8 @@
 mac/config.env
 mac/logs/
 state-mac.json
+state-amiami-restock.json
+state-amiami-restock.tmp
 
 __pycache__/
 *.pyc

@@ -23,6 +23,7 @@
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import os
 import re
@@ -324,14 +325,46 @@ def save_state(state: dict) -> None:
 # --------------------------------------------------------------------------
 
 def notify(title: str, message: str, click_url: str | None = None,
-           tags: list[str] | None = None, dry_run: bool = False) -> None:
+           tags: list[str] | None = None, dry_run: bool = False,
+           actions: list[tuple[str, str]] | None = None) -> None:
+    """actions を渡すと、通知に「ページを開く」ボタンを複数（ntfy は 3 つまで）出せる。
+    例: [("本店で開く", url1), ("Yahoo!店で開く", url2)]"""
     if dry_run:
         print(f"  [通知(dry-run)] {title} / {message}")
+        for label, url in actions or []:
+            print(f"      ボタン「{label}」→ {url}")
         return
 
-    topic = os.environ.get("NTFY_TOPIC")
-    if not topic:
-        raise RuntimeError("環境変数 NTFY_TOPIC が設定されていません")
+    buttons = list(actions or [])
+    if not buttons and click_url:
+        buttons = [("商品ページを開く", click_url)]
+
+    # 送り先は ntfy（NTFY_TOPIC）と Pushover（PUSHOVER_TOKEN + PUSHOVER_USER）。
+    # 設定されている方すべてに送る。片方が失敗しても、もう片方には送る。
+    # NTFY=off で ntfy だけ止められる（トピック名は消さずに残せる）
+    senders = []
+    if os.environ.get("NTFY_TOPIC") and (os.environ.get("NTFY") or "").lower() != "off":
+        senders.append(("ntfy", lambda: _send_ntfy(title, message, click_url, tags, buttons)))
+    if os.environ.get("PUSHOVER_TOKEN") and os.environ.get("PUSHOVER_USER"):
+        senders.append(("Pushover", lambda: _send_pushover(title, message, click_url, buttons)))
+    if not senders:
+        raise RuntimeError("通知先がありません（NTFY_TOPIC か PUSHOVER_TOKEN・PUSHOVER_USER を設定してください）")
+
+    errors = []
+    for name, send in senders:
+        try:
+            send()
+            print(f"  [通知送信:{name}] {title}")
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{name}: {e}")
+            print(f"  ⚠ {name} への通知に失敗: {e}")
+    if len(errors) == len(senders):
+        raise RuntimeError("すべての通知先で失敗しました: " + " / ".join(errors))
+
+
+def _send_ntfy(title: str, message: str, click_url: str | None,
+               tags: list[str] | None, buttons: list[tuple[str, str]]) -> None:
+    topic = os.environ["NTFY_TOPIC"]
     server = (os.environ.get("NTFY_SERVER") or "https://ntfy.sh").rstrip("/")
 
     # JSON で送ると日本語のタイトルも文字化けしない
@@ -344,13 +377,39 @@ def notify(title: str, message: str, click_url: str | None = None,
     }
     if click_url:
         payload["click"] = click_url
+    if buttons:
         payload["actions"] = [
-            {"action": "view", "label": "商品ページを開く", "url": click_url}
+            {"action": "view", "label": label, "url": url} for label, url in buttons[:3]
         ]
 
     resp = requests.post(server, json=payload, timeout=20)
     resp.raise_for_status()
-    print(f"  [通知送信] {title}")
+
+
+def _send_pushover(title: str, message: str, click_url: str | None,
+                   buttons: list[tuple[str, str]]) -> None:
+    """Pushover はボタンにできるリンクが 1 つだけなので、1 つ目をボタンにし、
+    2 つ目以降は本文の下にタップできるリンクとして並べる。"""
+    body = html.escape(message)
+    for label, url in buttons[1:]:
+        body += f'\n<a href="{html.escape(url, quote=True)}">▶ {html.escape(label)}</a>'
+    data = {
+        "token": os.environ["PUSHOVER_TOKEN"],
+        "user": os.environ["PUSHOVER_USER"],
+        "title": title[:250],
+        "message": body[:1024],
+        "html": 1,
+        # 0=通常、1=高（iPhone の「おやすみモード」の設定によっては鳴る）。既定は 0
+        "priority": int(os.environ.get("PUSHOVER_PRIORITY") or 0),
+    }
+    first = buttons[0] if buttons else (("商品ページを開く", click_url) if click_url else None)
+    if first:
+        data["url_title"] = first[0][:100]
+        data["url"] = first[1][:512]
+    resp = requests.post("https://api.pushover.net/1/messages.json", data=data, timeout=20)
+    if resp.status_code >= 400:
+        # 応答には送ったキーが含まれないので、エラー内容だけ表示してよい
+        raise RuntimeError(f"HTTP {resp.status_code} {resp.text[:200]}")
 
 
 # --------------------------------------------------------------------------
