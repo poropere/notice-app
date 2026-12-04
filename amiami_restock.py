@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from urllib.parse import quote
 import json
 import os
 import re
@@ -278,7 +279,17 @@ def market_check(item: dict, cfg: dict, market: dict[str, dict]) -> tuple[bool, 
     return True, lines, f"見込み利益 {profit:,} 円"
 
 
-def send_restock(item: dict, dry_run: bool, extra: list[str] | None = None) -> None:
+def mercari_url_for(item: dict, market: dict[str, dict]) -> str:
+    """相場記録シートにあるメルカリの検索結果ページ（売り切れ・新品・新しい順）。無ければ商品名で作る"""
+    row = market.get(gcode_of(item["code"])) or {}
+    if row.get("メルカリURL"):
+        return row["メルカリURL"]
+    return ("https://jp.mercari.com/search?keyword=" + quote(plain_name(item["name"])[:60])
+            + "&status=sold_out&sort=created_time&order=desc&item_condition_id=1&price_min=5001")
+
+
+def send_restock(item: dict, dry_run: bool, extra: list[str] | None = None,
+                 mercari_url: str | None = None) -> None:
     gcode = gcode_of(item["code"])
     honten = f"https://www.amiami.jp/top/detail/detail?gcode={gcode}"
     yahoo_url = item.get("url") or f"https://store.shopping.yahoo.co.jp/amiami/{gcode.lower()}.html"
@@ -291,7 +302,9 @@ def send_restock(item: dict, dry_run: bool, extra: list[str] | None = None) -> N
         click_url=honten,
         # 本店は Safari で開きたい（利用者の指定・2026-12-04）。iPhone（iOS 17 以降）は
         # x-safari-https:// で始まるリンクを、アプリ内ブラウザではなく Safari で開く
-        actions=[("本店で開く", "x-safari-" + honten), ("Yahoo!店で開く", yahoo_url)],
+        # メルカリの相場は一番下に置く（利用者の指定・2026-12-05）
+        actions=[("本店で開く", "x-safari-" + honten), ("Yahoo!店で開く", yahoo_url)]
+        + ([("メルカリの相場を見る", mercari_url)] if mercari_url else []),
         tags=["tada"],
         dry_run=dry_run,
     )
@@ -312,7 +325,9 @@ def main() -> int:
     if args.test:
         send_restock({"code": "amiami_figure-201812", "price": 39600, "url": "",
                       "name": "【テスト】ToLOVEる-とらぶる-ダークネス 水着シリーズ 「金色の闇」 1/4 完成品フィギュア"},
-                     dry_run=False)
+                     dry_run=False,
+                     mercari_url=mercari_url_for({"code": "amiami_figure-201812", "name": "金色の闇 1/4 水着"},
+                                                 load_market()))
         return 0
 
     cfg = load_config()
@@ -385,7 +400,7 @@ def main() -> int:
             if ok:
                 events.append(record("在庫復活", now_item, f"通知しました（{why}）", dry))
                 try:
-                    send_restock(now_item, dry, extra)
+                    send_restock(now_item, dry, extra, mercari_url_for(now_item, market or {}))
                 except Exception as e:  # noqa: BLE001
                     print(f"  通知の送信に失敗しました: {e}")
             else:

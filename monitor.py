@@ -388,10 +388,11 @@ def _send_ntfy(title: str, message: str, click_url: str | None,
 
 def _send_pushover(title: str, message: str, click_url: str | None,
                    buttons: list[tuple[str, str]]) -> None:
-    """Pushover はボタンにできるリンクが 1 つだけなので、1 つ目をボタンにし、
-    2 つ目以降は本文の下にタップできるリンクとして並べる。"""
+    """Pushover はボタンにできるリンクが 1 つだけなので、1 つ目をボタンにする。
+    ボタンは通知を開かないと見えないため、1 つ目も含めて全部を本文の下にタップできるリンクとして並べる
+    （利用者の指定・2026-12-05。本店のリンクが見出しに出ていなかった）。"""
     body = html.escape(message)
-    for label, url in buttons[1:]:
+    for label, url in buttons:
         body += f'\n<a href="{html.escape(url, quote=True)}">▶ {html.escape(label)}</a>'
     data = {
         "token": os.environ["PUSHOVER_TOKEN"],
@@ -402,10 +403,11 @@ def _send_pushover(title: str, message: str, click_url: str | None,
         # 0=通常、1=高（iPhone の「おやすみモード」の設定によっては鳴る）。既定は 0
         "priority": int(os.environ.get("PUSHOVER_PRIORITY") or 0),
     }
-    first = buttons[0] if buttons else (("商品ページを開く", click_url) if click_url else None)
-    if first:
-        data["url_title"] = first[0][:100]
-        data["url"] = first[1][:512]
+    # リンクは全部本文に並べたので、ボタン（詳細画面の下に出る）は付けない（同じリンクが 2 つ出ないように）。
+    # ボタンの指定が無いときだけ、商品ページをボタンにする
+    if not buttons and click_url:
+        data["url_title"] = "商品ページを開く"
+        data["url"] = click_url[:512]
     resp = requests.post("https://api.pushover.net/1/messages.json", data=data, timeout=20)
     if resp.status_code >= 400:
         # 応答には送ったキーが含まれないので、エラー内容だけ表示してよい
