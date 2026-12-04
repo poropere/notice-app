@@ -24,6 +24,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -41,6 +42,8 @@ BASE_DIR = Path(__file__).resolve().parent
 CONFIG_FILE = BASE_DIR / "amiami_restock.yml"
 STATE_FILE = BASE_DIR / "state-amiami-restock.json"
 EVENTS_FILE = BASE_DIR / "mac" / "logs" / "amiami-restock-events.jsonl"
+# 相場記録シート（利用者の手元だけ・Git 管理外）。無ければ相場の判定はしない
+MARKET_FILE = BASE_DIR / "local" / "market-prices.csv"
 
 ENDPOINT = "https://shopping.yahooapis.jp/ShoppingWebService/V3/itemSearch"
 HEADERS = {"User-Agent": "product-release-notifier/1.0"}  # appid はクエリーで渡す
@@ -224,14 +227,65 @@ def record(kind: str, item: dict, note: str, dry_run: bool) -> dict:
     return ev
 
 
-def send_restock(item: dict, dry_run: bool) -> None:
+def load_market() -> dict[str, dict]:
+    """相場記録シートを 商品コード（FIGURE-xxxxx）→ 行 の形で読む。手元のファイルを読むだけなので一瞬で終わる"""
+    if not MARKET_FILE.exists():
+        return {}
+    try:
+        with MARKET_FILE.open(encoding="utf-8-sig") as f:
+            return {r.get("商品コード", ""): r for r in csv.DictReader(f)}
+    except Exception as e:  # noqa: BLE001
+        print(f"⚠ 相場記録シートを読めませんでした: {e}")
+        return {}
+
+
+def _yen(value) -> int | None:
+    s = re.sub(r"[^0-9]", "", str(value or ""))
+    return int(s) if s else None
+
+
+def market_check(item: dict, cfg: dict, market: dict[str, dict]) -> tuple[bool, list[str], str]:
+    """相場から見込み利益を出し、(通知するか, 通知文に足す行, 記録用のひとこと) を返す。
+    見込み利益 = 相場の中央値 × (1 - 手数料) - 送料 - あみあみの価格"""
+    rule = cfg.get("profit") or {}
+    fee = float(rule.get("fee_rate", 0.10))
+    shipping = int(rule.get("shipping", 750))
+    minimum = int(rule.get("min_profit", 3000))
+    stale_days = int(rule.get("stale_days", 30))
+    row = market.get(gcode_of(item["code"]))
+    median = _yen(row.get("相場_中央値")) if row else None
+    price = item.get("price") or 0
+    if not median or not price:
+        # 相場をまだ調べていない商品は、取りこぼさないよう通知する（本文に未調査と書く）
+        return True, ["相場：未調査"], "相場未調査"
+    profit = int(median * (1 - fee)) - shipping - price
+    lines = [f"相場：{median:,} 円（メルカリ売り切れ・新品の中央値"
+             + (f"・{row.get('相場_件数')} 件" if row.get("相場_件数") else "") + "）",
+             f"見込み利益：{profit:+,} 円（手数料 {fee:.0%}・送料 {shipping:,} 円を引いた額）"]
+    day = (row.get("調査日") or "").strip()
+    try:
+        age = (datetime.now(monitor.JST).date() - datetime.strptime(day[:10], "%Y-%m-%d").date()).days
+    except ValueError:
+        age = None
+    if age is None:
+        lines.append("※ 相場の調査日が不明です")
+    elif age > stale_days:
+        lines.append(f"※ 相場が古いです（{day[:10]} に調査・{age} 日前）")
+    if profit < minimum:
+        return False, lines, f"見込み利益 {profit:,} 円は {minimum:,} 円未満"
+    return True, lines, f"見込み利益 {profit:,} 円"
+
+
+def send_restock(item: dict, dry_run: bool, extra: list[str] | None = None) -> None:
     gcode = gcode_of(item["code"])
     honten = f"https://www.amiami.jp/top/detail/detail?gcode={gcode}"
     yahoo_url = item.get("url") or f"https://store.shopping.yahoo.co.jp/amiami/{gcode.lower()}.html"
     price = f"{item['price']:,} 円（Yahoo!店）\n" if item.get("price") else ""
     monitor.notify(
         "【在庫復活】あみあみ",
-        f"{plain_name(item['name'])}\n{price}Yahoo!店で在庫ありになりました。本店も確認してください。",
+        f"{plain_name(item['name'])}\n{price}"
+        + "".join(f"{line}\n" for line in (extra or []))
+        + "Yahoo!店で在庫ありになりました。本店も確認してください。",
         click_url=honten,
         # 本店は Safari で開きたい（利用者の指定・2026-12-04）。iPhone（iOS 17 以降）は
         # x-safari-https:// で始まるリンクを、アプリ内ブラウザではなく Safari で開く
@@ -301,6 +355,7 @@ def main() -> int:
     still_pending: list[str] = []
 
     limited = False   # 利用制限（429）を受けたら、この回はもう問い合わせない
+    market: dict[str, dict] | None = None   # 相場記録シート（在庫復活が出たときだけ読む）
     for i, code in enumerate(queue):
         item = prev.get(code)
         if item is None:
@@ -320,10 +375,15 @@ def main() -> int:
             events.append(record("販売終了?", item, "Yahoo!店で見つからない", dry))
         elif now_item["in_stock"]:
             ok, why = wanted(now_item, cfg)
+            extra: list[str] = []
             if ok:
-                events.append(record("在庫復活", now_item, "通知しました", dry))
+                if market is None:
+                    market = load_market()
+                ok, extra, why = market_check(now_item, cfg, market)
+            if ok:
+                events.append(record("在庫復活", now_item, f"通知しました（{why}）", dry))
                 try:
-                    send_restock(now_item, dry)
+                    send_restock(now_item, dry, extra)
                 except Exception as e:  # noqa: BLE001
                     print(f"  通知の送信に失敗しました: {e}")
             else:

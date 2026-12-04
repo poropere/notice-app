@@ -148,6 +148,17 @@ exclude_keywords:
   - "ストームアリーナ"
   - "自在置物"
 
+# 見込み利益で通知を絞る（2026-12-04 利用者の指定）。
+# 相場は local/market-prices.csv（手元だけ・GitHub に送らない）の「相場_中央値」を使う。
+# 見込み利益 = 相場の中央値 × (1 - fee_rate) - shipping - あみあみの価格
+# min_profit 未満なら通知しない。相場をまだ調べていない商品は「相場：未調査」と書いて通知する。
+# 調査日から stale_days 日を過ぎた相場は、通知に「相場が古いです」と書く。
+profit:
+  fee_rate: 0.10
+  shipping: 750
+  min_profit: 3000
+  stale_days: 30
+
 # 価格（Yahoo!店の税込価格）。書かなければ制限なし。
 # min_price: 5000
 # max_price: 60000

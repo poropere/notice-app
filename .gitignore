@@ -9,3 +9,6 @@ state-amiami-restock.tmp
 __pycache__/
 *.pyc
 .DS_Store
+
+# 相場記録など、利用者の手元だけに置くもの（Public の GitHub に送らない）
+local/
