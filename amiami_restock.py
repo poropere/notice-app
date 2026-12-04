@@ -259,18 +259,20 @@ def market_check(item: dict, cfg: dict, market: dict[str, dict]) -> tuple[bool, 
         # 相場をまだ調べていない商品は、取りこぼさないよう通知する（本文に未調査と書く）
         return True, ["相場：未調査"], "相場未調査"
     profit = int(median * (1 - fee)) - shipping - price
-    lines = [f"相場：{median:,} 円（メルカリ売り切れ・新品の中央値"
-             + (f"・{row.get('相場_件数')} 件" if row.get("相場_件数") else "") + "）",
-             f"見込み利益：{profit:+,} 円（手数料 {fee:.0%}・送料 {shipping:,} 円を引いた額）"]
     day = (row.get("調査日") or "").strip()
     try:
         age = (datetime.now(monitor.JST).date() - datetime.strptime(day[:10], "%Y-%m-%d").date()).days
     except ValueError:
         age = None
+    # 書き方は利用者の指定：「相場：金額（○日前に調査）」、stale_days 日以上前なら「・古い」を付ける
     if age is None:
-        lines.append("※ 相場の調査日が不明です")
-    elif age > stale_days:
-        lines.append(f"※ 相場が古いです（{day[:10]} に調査・{age} 日前）")
+        when = "調査日不明"
+    else:
+        when = "今日調査" if age == 0 else f"{age} 日前に調査"
+        if age >= stale_days:
+            when += "・古い"
+    lines = [f"相場：{median:,} 円（{when}）",
+             f"見込み利益：{profit:+,} 円（手数料 {fee:.0%}・送料 {shipping:,} 円を引いた額）"]
     if profit < minimum:
         return False, lines, f"見込み利益 {profit:,} 円は {minimum:,} 円未満"
     return True, lines, f"見込み利益 {profit:,} 円"

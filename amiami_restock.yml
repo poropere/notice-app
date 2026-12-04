@@ -152,7 +152,7 @@ exclude_keywords:
 # 相場は local/market-prices.csv（手元だけ・GitHub に送らない）の「相場_中央値」を使う。
 # 見込み利益 = 相場の中央値 × (1 - fee_rate) - shipping - あみあみの価格
 # min_profit 未満なら通知しない。相場をまだ調べていない商品は「相場：未調査」と書いて通知する。
-# 調査日から stale_days 日を過ぎた相場は、通知に「相場が古いです」と書く。
+# 通知には「相場：金額（○日前に調査）」と書き、調査日から stale_days 日以上たっていれば「・古い」を付ける。
 profit:
   fee_rate: 0.10
   shipping: 750
