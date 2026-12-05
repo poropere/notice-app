@@ -122,10 +122,12 @@ def list_query(cfg: dict) -> str:
     if words(cfg.get("always_keywords")):
         return LIST_PARAMS["query"]
     skip = set(words(cfg.get("api_exclude_skip")))
+    # 空白・「/」・「[」を含む語は Yahoo では意図通りに効かないので Mac の中だけで除外する
+    cands = [w for w in words(cfg.get("exclude_keywords")) if w not in skip and not re.search(r"[\s/\[]", w)]
     query = LIST_PARAMS["query"]
-    for w in words(cfg.get("exclude_keywords")):
-        # 空白・「/」・「[」を含む語は Yahoo では意図通りに効かないので Mac の中だけで除外する
-        if w in skip or re.search(r"[\s/\[]", w):
+    for w in cands:
+        # 別の語を丸ごと含む語（例：「超像可動」は「可動」を含む）は送らなくても同じ商品が外れるので省く（文字数の節約）
+        if any(v != w and v.lower() in w.lower() for v in cands):
             continue
         # Yahoo の検索語は約 1,000 文字まで（超えると 400 エラー）。はみ出した語は Mac の中だけで除外する
         if len(query) + len(w) + 2 > MAX_QUERY_CHARS:
