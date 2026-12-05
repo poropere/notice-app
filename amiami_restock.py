@@ -50,6 +50,7 @@ ENDPOINT = "https://shopping.yahooapis.jp/ShoppingWebService/V3/itemSearch"
 HEADERS = {"User-Agent": "product-release-notifier/1.0"}  # appid はクエリーで渡す
 PAGE_SIZE = 50
 MAX_WINDOW = 1000            # Yahoo は start + results が 1,000 まで
+MAX_QUERY_CHARS = 990        # Yahoo の検索語は約 1,000 文字まで（2026-12-05 確認：973 文字は通り、1,001 文字は 400）
 REQUEST_GAP = 1.2            # 問い合わせの間隔（秒）。公式の目安は 1 クエリー/秒
 TIME_BUDGET = 45             # 1 回の実行に使う最大の秒数（次の 1 分に食い込まないように）
 MAX_CONFIRM_PER_RUN = 15     # 1 回に確かめる「消えた商品」の数。あふれた分は次回へ持ち越す
@@ -121,8 +122,16 @@ def list_query(cfg: dict) -> str:
     if words(cfg.get("always_keywords")):
         return LIST_PARAMS["query"]
     skip = set(words(cfg.get("api_exclude_skip")))
-    neg = [w for w in words(cfg.get("exclude_keywords")) if w not in skip and not re.search(r"\s", w)]
-    return " ".join([LIST_PARAMS["query"]] + ["-" + w for w in neg])
+    query = LIST_PARAMS["query"]
+    for w in words(cfg.get("exclude_keywords")):
+        # 空白・「/」・「[」を含む語は Yahoo では意図通りに効かないので Mac の中だけで除外する
+        if w in skip or re.search(r"[\s/\[]", w):
+            continue
+        # Yahoo の検索語は約 1,000 文字まで（超えると 400 エラー）。はみ出した語は Mac の中だけで除外する
+        if len(query) + len(w) + 2 > MAX_QUERY_CHARS:
+            continue
+        query += " -" + w
+    return query
 
 
 def fetch_list(budget: Budget, query: str, min_price: int = 0) -> tuple[dict[str, dict], bool]:
