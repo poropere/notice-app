@@ -114,19 +114,30 @@ def item_of(hit: dict) -> dict:
     }
 
 
-def fetch_list(budget: Budget) -> tuple[dict[str, dict], bool]:
+def list_query(cfg: dict) -> str:
+    """一覧の検索語。除外語を Yahoo 側でも「-語」で外して、一覧を小さくする（問い合わせの回数を減らすため）。
+    Yahoo は説明文でも除外するので、api_exclude_skip の語と空白を含む語は使わない（Mac の中の除外は wanted() で今まで通り）。
+    優先語（always_keywords）があるときは、Yahoo 側では「除外しない」を表せないので、Yahoo 側の除外をやめる。"""
+    if words(cfg.get("always_keywords")):
+        return LIST_PARAMS["query"]
+    skip = set(words(cfg.get("api_exclude_skip")))
+    neg = [w for w in words(cfg.get("exclude_keywords")) if w not in skip and not re.search(r"\s", w)]
+    return " ".join([LIST_PARAMS["query"]] + ["-" + w for w in neg])
+
+
+def fetch_list(budget: Budget, query: str, min_price: int = 0) -> tuple[dict[str, dict], bool]:
     """在庫なしの一覧を全部読む。読み切れたかどうかも返す。
     1,000 件を超える価格帯は半分に分けて読む。"""
     items: dict[str, dict] = {}
     complete = True
-    ranges = [(0, 9_999_999)]
+    ranges = [(min_price, 9_999_999)]   # api_min_price より安い商品は最初から読まない
     while ranges:
         lo, hi = ranges.pop(0)
         start = 1
         while True:
             if budget.left() < 3:
                 return items, False
-            j = yahoo(budget, **LIST_PARAMS, price_from=lo, price_to=hi,
+            j = yahoo(budget, **{**LIST_PARAMS, "query": query}, price_from=lo, price_to=hi,
                       results=PAGE_SIZE, start=start)
             total = j.get("totalResultsAvailable", 0)
             if start == 1 and total > MAX_WINDOW and hi - lo > 1:
@@ -258,6 +269,10 @@ def market_check(item: dict, cfg: dict, market: dict[str, dict]) -> tuple[bool, 
     if row and (row.get("通知") or "").strip().startswith("しない"):
         return False, [], "シートで「通知しない」に設定済み"
     median = _yen(row.get("相場_中央値")) if row else None
+    # 販売中も含めた中央値があれば、低い方を相場にする（値下がり中の商品を通知しないため。利用者の指定・2026-12-05）
+    listed = _yen(row.get("販売中込み_中央値")) if row else None
+    if median and listed:
+        median = min(median, listed)
     price = item.get("price") or 0
     if not median or not price:
         # 相場をまだ調べていない商品は、取りこぼさないよう通知する（本文に未調査と書く）
@@ -348,19 +363,26 @@ def main() -> int:
     prev: dict[str, dict] = state.get("items", {})
     pending: list[str] = state.get("pending", [])   # 前回確かめきれなかった「消えた商品」
     budget = Budget()
+    query = list_query(cfg)
+    api_min = int(cfg.get("api_min_price") or 0)
 
     try:
-        current, complete = fetch_list(budget)
+        current, complete = fetch_list(budget, query, api_min)
     except Exception as e:  # noqa: BLE001
         print(f"一覧を読めませんでした: {e}")
         return 1
     print(f"在庫なし（発売済・在庫品）: {len(current)} 件 / 問い合わせ {budget.calls} 回"
           + ("" if complete else "（読み切れず）"))
 
-    if not prev:
-        print("初回のため一覧を記録するだけです（次回から比べます）")
+    # 検索語（除外語）や下限価格が変わった回は比べない。一覧から外れた商品を「消えた＝在庫復活かも」と確かめに行かないため
+    query = query + (f" [price_from={api_min}]" if api_min else "")   # 状態に残す「一覧の条件」
+    changed = bool(prev) and state.get("list_query") != query
+    if not prev or changed:
+        print("検索条件が変わったため一覧を記録し直します（次回から比べます）" if changed
+              else "初回のため一覧を記録するだけです（次回から比べます）")
         if not dry and complete:
-            save_state({"items": current, "pending": [], "events": [],
+            save_state({"items": current, "pending": [], "events": state.get("events", []),
+                        "list_query": query,
                         "updated": datetime.now(monitor.JST).isoformat(timespec="seconds")})
         return 0
     if not complete:
@@ -425,7 +447,7 @@ def main() -> int:
             if code in prev:
                 items[code] = prev[code]
         save_state({"items": items, "pending": still_pending,
-                    "events": events[-MAX_EVENTS_IN_STATE:],
+                    "events": events[-MAX_EVENTS_IN_STATE:], "list_query": query,
                     "updated": datetime.now(monitor.JST).isoformat(timespec="seconds")})
     return 0
 
