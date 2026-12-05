@@ -254,6 +254,9 @@ def market_check(item: dict, cfg: dict, market: dict[str, dict]) -> tuple[bool, 
     minimum = int(rule.get("min_profit", 3000))
     stale_days = int(rule.get("stale_days", 30))
     row = market.get(gcode_of(item["code"]))
+    # シートの「通知」列が「しない」の商品は、手で調べて利益が出ないと分かったもの（利用者の指定）
+    if row and (row.get("通知") or "").strip().startswith("しない"):
+        return False, [], "シートで「通知しない」に設定済み"
     median = _yen(row.get("相場_中央値")) if row else None
     price = item.get("price") or 0
     if not median or not price:
